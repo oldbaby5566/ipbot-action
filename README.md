@@ -1,39 +1,35 @@
 # IPBot Action
 
-公开仓库：`oldbaby5566/ipbot-action`。业务源码分别保存在 `ipbot-server` 和 `ipbot-web`。生产架构为 `ipbot.net` 的 Cloudflare Pages 静态前端直接请求 `api.ipbot.net` 的 Docker API，两个组件分别发布。
+公开仓库：`oldbaby5566/ipbot-action`。业务源码分别保存在 `ipbot-server` 和 `ipbot-web`。生产架构为 `ipbot.net` 的 Next.js standalone 容器直接请求 `api.ipbot.net` 的 Rust API 容器，两个组件分别发布。
 
 ## 生产环境 Secrets
 
-在 GitHub 仓库 Settings → Environments 中使用已有环境 `prod`，配置下方表格列出的必要 Secrets。Pages 项目、分支和 SSH 端口已有 workflow 默认值；Server 地址和 SSH 用户名通过 Secrets 配置，无需添加 GitHub Variables。
-
-在 [My Profile → API Tokens](https://dash.cloudflare.com/profile/api-tokens) 创建自定义 Cloudflare Token。只发布 Pages 时，授予 `Account / Cloudflare Pages / Edit` 即可，Account Resources 只选 Pages 所属账户。只有另行初始化 DNS、Origin CA 或主机 SSL 规则时，才按操作需要添加 `Zone / Zone / Read`、`Zone / DNS / Edit`、`Zone / SSL and Certificates / Edit`、`Zone / Config Rules / Edit`，Zone Resources 只选 `ipbot.net`，日常 Pages 发布不需要这些额外权限。Token 只显示一次，不应提交到仓库。
-
-账户 ID 可在域名 Overview 的 API 区域复制，也可在 Cloudflare 后台搜索 `Copy account ID`；不要混用 Zone ID。正式切换主域 DNS 前，应先完成成功的 production Pages 部署，并确认新 API 接受生产前端的凭证 CORS。
+在 GitHub 仓库 Settings → Environments 中使用现有的 `prod` 环境。Web 与 Server 共用源站 SSH 配置。
 
 ## 发布入口
 
 在本仓库执行；backend/web 保留同名转发入口：
 
-发布、构建与 SSH 配置直接由 `Makefile` 和 `make/*.mk` 调用 Git、Cargo、pnpm、Docker、curl 等原生命令，不依赖额外的 `.sh` 脚本。GitHub workflow 的 Server 构建与 SSH 配置分别调用 `make build-server` 和 `make configure-ssh`。
+GitHub workflow 的 Server 构建与 SSH 配置分别调用 `make build-server` 和 `make configure-ssh`。Web 产物由 `deploy/web.sh` 在源站加载。
 
 ```sh
 make deploy                      # 前后端一起发布，Action 中 Web 与 Server 并发部署
 make deploy-server               # 仅 API Server
-make deploy-web                  # 仅 Cloudflare Pages Web
+make deploy-web                  # 仅 Next.js Web 容器
 make deploy DRY_RUN=true         # 仓库预检与计划，不构建、不发布
 make deploy-web DRY_RUN=true
 make deploy-test                 # 本地部署契约测试，不连接服务器或 Docker
 ```
 
-`deploy` 同时检查、升级、提交和推送 Backend 与 Web（源码标签分别为 `deploy-server-<version>`、`v<version>`），再向 Action 仓库推送一个 `deploy-all-<version>` annotated tag，annotation 同时带 `backend_ref` 和 `web_ref`。workflow 中 `web` 与 `server` job 并行运行：Pages 上传与 Server 构建、Release、SSH 部署互不等待；Server Release 名称与触发标签相同（`deploy-all-<version>`）。任一源码检查失败时两边都不提交、不打标签。
+`deploy` 同时检查、升级、提交和推送 Backend 与 Web（源码标签分别为 `deploy-server-<version>`、`v<version>`），再向 Action 仓库推送一个 `deploy-all-<version>` annotated tag，annotation 同时带 `backend_ref` 和 `web_ref`。workflow 中 `web` 与 `server` job 并行运行：Web 与 Server 各自构建并部署；Server Release 名称与触发标签相同（`deploy-all-<version>`）。任一源码检查失败时两边都不提交、不打标签。
 
 `deploy-server` 只检查、升级、提交和推送 Backend，创建 `deploy-server-<version>` 源码标签，再向 Action 仓库推送同名 annotated tag，通过 `push.tags` 触发 `deploy.yml`。不读取、检查或升级 Web 仓库。
 
-`deploy-web` 只检查、升级、提交和推送 Web，创建 `v<version>` 源码标签，再向 Action 仓库推送 `deploy-web-<version>` annotated tag，触发同一 workflow。不读取、检查或升级 Backend 仓库。Web 在 runner 安装依赖、构建 `dist`，随后通过 `wrangler pages deploy dist` 直接上传 Pages，不发布 GitHub Web 压缩包，不执行 SSH 或重启 Server。
+`deploy-web` 只检查、升级、提交和推送 Web，创建 `v<version>` 源码标签，再向 Action 仓库推送 `deploy-web-<version>` annotated tag，触发同一 workflow。不读取、检查或升级 Backend 仓库。Web 在 Runner 构建 Docker 镜像，将镜像和部署配置经 SSH 送到源站，只更新 Web 容器。
 
 Action 标签指向已发布的 Action `main` HEAD，annotation 为包含 `target`、`version`、`backend_ref`、`web_ref`、`expected_action_sha` 的单行 JSON。workflow 校验标签名称、版本、Action SHA 和所选源码的完整 40 位 SHA，按精确提交构建。
 
-本地发布入口保留各自的发布检查：Server 使用 Cargo fmt、Clippy、tests 和 Backend `make test-db`（PostgreSQL 回归）；Web 使用 install、typecheck、lint、test、build。检查失败时不提交或推送发布标签。
+本地发布入口保留各自的发布检查：Server 使用 Cargo fmt、Clippy、tests 和 Backend `make test-db`（PostgreSQL 回归）；Web 使用 install、typecheck、lint、build、test。检查失败时不提交或推送发布标签。
 
 Server 与全量发布需要本机 PostgreSQL 在运行：默认使用 Backend `.env.dev` 的本机 `DB_URL`（角色需 CREATEDB，每个测试独立建库，不动开发数据），也可用 `IP_TEST_DB_URL` 指定。两者都没有时在任何检查与 Git 操作前退出。确实无法连接测试库时显式加 `SKIP_TEST_DB=true` 跳过，发布器会打印提示。Web 发布不需要。
 
@@ -49,18 +45,15 @@ Action 仓库必须干净，且 HEAD 等于已发布的 `origin/main`。本地�
 | Environment `prod` secret | `DEPLOY_HOST` | 直连源站的服务器 IP 或域名，不使用 Cloudflare 代理地址 |
 | Environment `prod` secret | `DEPLOY_USER` | SSH 登录用户名 |
 | Environment `prod` secrets | `DEPLOY_SSH_KEY`、`DEPLOY_KNOWN_HOSTS` | Server 部署私钥和已确认的 host key |
-| Environment `prod` secret | `CLOUDFLARE_ACCOUNT_ID` | Pages 所在账户 ID，必须提供 |
-| Environment `prod` secret | `CLOUDFLARE_API_TOKEN` | 指定账户的 `Account / Cloudflare Pages / Edit` token |
 
-Web、Server 构建和 Server 部署统一使用 GitHub Environment `prod`。Pages 项目固定为 `ipbot`，生产分支固定为 `main`，无需配置 GitHub Variables。Server 地址和 SSH 用户名必须配置为 `prod` Secrets `DEPLOY_HOST`、`DEPLOY_USER`；SSH 端口默认 `22`。
+两个组件都使用 GitHub Environment `prod`。SSH 连接共用 `DEPLOY_HOST`、`DEPLOY_USER`、`DEPLOY_SSH_KEY` 与 `DEPLOY_KNOWN_HOSTS`，默认端口为 22。
 
-账户 ID 和 token 没有默认值；workflow 只使用明确配置的账户，先检查 Pages 项目，缺少 `ipbot` 时创建生产分支为 `main` 的 Direct Upload 项目，然后上传前端。DNS、自定义域名和证书仍由运维配置，正式切换时协调 API 发布与 Pages 接管 `ipbot.net`。新 Server 不再托管旧主站，若需要过渡，可临时挂载现有 Web 目录并显式设置 `WEB_DIST_DIR`，切换完成后再使用 API-only Compose。前端生产构建使用 `VITE_API_BASE_URL=https://api.ipbot.net/api`。
+首次部署 Web 前，在源站创建可由部署用户写入的 `/opt/one-ip/web`，并安装覆盖 `ipbot.net` 和 `www.ipbot.net` 的源站证书，路径见 [Web Nginx 配置](../web/deploy/nginx.conf)。API 的 Nginx 配置提供 Cloudflare 来源校验和 API upstream。Web 容器健康后会安装主站配置并重载 Nginx。确认源站就绪后，将主域及 `www` 的 DNS 指向源站并保持 Cloudflare 代理。现有线上域名需要单独切换。
 
-默认 workflow 权限为 `contents: read`，仅 Server 的 Release job 使用 `contents: write`，通过 GitHub 自动提供的 `GITHUB_TOKEN` 向本 Action 仓库发布 Release。Web 使用 Wrangler CLI 直接上传，不向 GitHub Deployment API 写入，不要求 `deployments: write`。Web job 与 Server 部署 job 分别使用 job 级 concurrency group `one-ip-web-prod`、`one-ip-server-prod`：同一组件的发布串行，前后端之间（包括 `deploy-all` 内部）并发。
+默认 workflow 权限为 `contents: read`，仅 Server 的 Release job 使用 `contents: write`，通过 GitHub 自动提供的 `GITHUB_TOKEN` 向本 Action 仓库发布 Release。Web 经 SSH 上传校验过的镜像和配置。Web job 与 Server 部署 job 分别使用 job 级 concurrency group `one-ip-web-prod`、`one-ip-server-prod`：同一组件的发布串行，前后端之间（包括 `deploy-all` 内部）并发。
 
-本机发布只通过各仓库 `origin` 的 SSH 认证推送源码和 Action 标签，需要所选源码仓库与 Action 仓库的推送权限，不使用本地 API Token、`gh` 登录凭据或 Git HTTPS credential helper。CI 的 `GH_TOKEN`、服务器 SSH 和 Cloudflare Secrets 仍保存在 GitHub。公开仓库的 workflow 日志和 Server Release 产物均公开，不能将业务环境文件、凭据或数据库内容放入产物。
+本机发布只通过各仓库 `origin` 的 SSH 认证推送源码和 Action 标签，需要所选源码仓库与 Action 仓库的推送权限，不使用本地 API Token、`gh` 登录凭据或 Git HTTPS credential helper。CI 的 `GH_TOKEN` 和 SSH Secrets 保存在 GitHub。公开仓库的 workflow 日志和 Server Release 产物均公开，不能将业务环境文件、凭据或数据库内容放入产物。
 
-参考：[Cloudflare Direct Upload CI](https://developers.cloudflare.com/pages/how-to/use-direct-upload-with-continuous-integration/)、[Wrangler Pages 命令](https://developers.cloudflare.com/workers/wrangler/commands/pages/)、[GitHub 标签推送触发](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#push)。
 
 ## Server 产物与部署
 
@@ -101,4 +94,4 @@ SSH 别名 `DEPLOY_HOST` 默认 `ipbot`，可覆盖为已配置的 SSH 主机；
 git push origin refs/tags/deploy-server-<version>  # Web 使用 deploy-web-<version>
 ```
 
-workflow 已触发但执行失败时，在 GitHub Actions 中重新运行失败的 jobs。Server Release 和远端版本目录不覆盖；Pages 的历史部署与回滚由对应 Pages 项目管理。
+workflow 已触发但执行失败时，在 GitHub Actions 中重新运行失败的 jobs。Server Release 和远端版本目录不覆盖；Web 失败时恢复之前的容器和站点配置，成功后更新 `/opt/one-ip/web/current`。

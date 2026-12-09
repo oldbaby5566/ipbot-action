@@ -3,7 +3,7 @@ deploy: ## Check, bump and push Server and Web together; the workflow deploys bo
 	@$(call ip_release,all)
 deploy-server: ## Check, bump and push the Server release tag
 	@$(call ip_release,server)
-deploy-web: ## Check, bump and push the Web release tag for Cloudflare Pages
+deploy-web: ## Check, bump and push the standalone Web release tag
 	@$(call ip_release,web)
 
 define ip_release
@@ -85,8 +85,8 @@ if [[ "$$use_web" == true ]]; then \
     "$$pnpm" --dir "$$web_dir" install --frozen-lockfile; \
     "$$pnpm" --dir "$$web_dir" typecheck; \
     "$$pnpm" --dir "$$web_dir" lint; \
-    "$$pnpm" --dir "$$web_dir" test; \
     "$$pnpm" --dir "$$web_dir" build; \
+    "$$pnpm" --dir "$$web_dir" test; \
 fi; \
 unchanged() { \
     [[ "$$(git -C "$$2" rev-parse HEAD)" == "$$3" && -z "$$(git -C "$$2" status --porcelain --untracked-files=all)" ]] || \

@@ -12,10 +12,6 @@ run-name: >-
 permissions:
   contents: read
 
-env:
-  PAGES_PROJECT: ipbot
-  PAGES_BRANCH: main
-
 jobs:
   prepare:
     runs-on: ubuntu-24.04
@@ -94,7 +90,7 @@ jobs:
     needs: prepare
     if: needs.prepare.outputs.target != 'server'
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 25
     concurrency:
       group: one-ip-web-prod
       cancel-in-progress: false
@@ -109,42 +105,43 @@ jobs:
           path: web
           token: ${{ secrets.GH_TOKEN }}
           persist-credentials: false
-      - uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413 # v6.1.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          package_json_file: web/package.json
-      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
-        with:
-          node-version-file: web/.node-version
-          cache: pnpm
-          cache-dependency-path: web/pnpm-lock.yaml
-      - name: Build Web
+          ref: ${{ needs.prepare.outputs.action_sha }}
+          path: action
+          persist-credentials: false
+      - name: Build standalone Web image
         env:
           VERSION: ${{ needs.prepare.outputs.version }}
         run: |
           set -euo pipefail
-          pnpm --dir web install --frozen-lockfile
-          pnpm --dir web build
-          test -f web/dist/index.html
-          test -f web/dist/app-version.json
-          test -z "$(find web/dist -type l -print -quit)"
-          printf '%s\n' "$VERSION" > web/dist/one-web-revision.txt
-      - name: Upload Web to Cloudflare Pages
-        working-directory: web
+          mkdir web-release
+          docker build --build-arg "WEB_VERSION=$VERSION" --tag "ipbot-web:$VERSION" web
+          docker save "ipbot-web:$VERSION" | gzip -1 > web-release/web-image.tar.gz
+          cp web/deploy/compose.yml web/deploy/nginx.conf web-release/
+          (cd web-release && sha256sum web-image.tar.gz compose.yml nginx.conf > checksums.txt)
+      - name: Configure SSH
+        working-directory: action
         env:
-          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          WEB_SHA: ${{ needs.prepare.outputs.web_ref }}
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+          DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
+          DEPLOY_PORT: '22'
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          DEPLOY_KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+        run: make configure-ssh
+      - name: Deploy Web on origin
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
         run: |
           set -euo pipefail
-          : "${CLOUDFLARE_ACCOUNT_ID:?Set CLOUDFLARE_ACCOUNT_ID in prod}"
-          : "${CLOUDFLARE_API_TOKEN:?Set CLOUDFLARE_API_TOKEN in prod}"
-          pnpm --silent dlx wrangler@4 pages project list --json > "$RUNNER_TEMP/pages-projects.json"
-          project_exists=$(node -e 'const fs = require("node:fs"); const projects = JSON.parse(fs.readFileSync(process.argv[1], "utf8")); console.log(projects.some(project => project["Project Name"] === process.env.PAGES_PROJECT));' "$RUNNER_TEMP/pages-projects.json")
-          if [ "$project_exists" = false ]; then
-            pnpm dlx wrangler@4 pages project create "$PAGES_PROJECT" --production-branch "$PAGES_BRANCH"
-          fi
-          pnpm dlx wrangler@4 pages deploy dist --project-name "$PAGES_PROJECT" \
-            --branch "$PAGES_BRANCH" --commit-hash "$WEB_SHA" --commit-dirty=true
+          incoming=$(ssh -o BatchMode=yes ipbot 'mktemp -d /tmp/ipbot-web.XXXXXXXX')
+          [[ "$incoming" =~ ^/tmp/ipbot-web[.][A-Za-z0-9]+$ ]]
+          trap 'ssh -o BatchMode=yes ipbot "rmdir -- $incoming 2>/dev/null || rm -rf -- $incoming" || true' EXIT
+          scp -o BatchMode=yes web-release/* "ipbot:$incoming/"
+          ssh -o BatchMode=yes ipbot "bash -s -- $incoming $VERSION" < action/deploy/web.sh
+      - name: Remove SSH key
+        if: always()
+        run: rm -f ~/.ssh/ipbot_deploy
 
   server:
     name: One IP Server
