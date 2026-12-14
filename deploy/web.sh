@@ -17,18 +17,24 @@ image="ipbot-web:$version"
 previous=$(readlink -f "$root/current" 2>/dev/null || true)
 started=0
 changed_nginx=0
+activated=0
 
 as_root() {
     if [ "$(id -u)" -eq 0 ]; then "$@"; else sudo -n "$@"; fi
 }
 
 compose() {
-    WEB_IMAGE=$2 docker compose -p ipbot-web -f "$1/compose.yml" "${@:3}"
+    # bash -s reads this script from SSH stdin. Compose run must not consume it.
+    WEB_IMAGE=$2 docker compose -p ipbot-web -f "$1/compose.yml" "${@:3}" </dev/null
 }
 
 cleanup() {
     local status=$?
     trap - EXIT
+    if [ "$status" -eq 0 ] && [ "$activated" -ne 1 ]; then
+        echo "Web deployment ended before switching to $version" >&2
+        status=1
+    fi
     if [ "$status" -ne 0 ]; then
         if [ "$started" -eq 1 ]; then
             compose "$release" "$image" logs --no-color --tail 100 web >&2 || true
@@ -110,3 +116,5 @@ if ! cmp -s "$release/nginx.conf" "$nginx"; then
 fi
 ln -s "deployments/${release##*/}" "$root/current.next"
 mv -Tf "$root/current.next" "$root/current"
+activated=1
+echo "Web $version is active"
