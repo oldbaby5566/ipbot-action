@@ -165,6 +165,11 @@ mkdir "$$root/deployments/$$version"
 cp "$$incoming/docker-compose.yml" "$$manifest"
 printf 'DOCKER_IMAGE=%s\nCONTAINER_NAME=%s\nHOST_PORT=%s\nAPP_ENV=prod\n' \
     "$$digest" "$$name" "$$port" > "$$root/deployments/$$version/release.env"
+# The two release jobs run independently. Only new manifests need the shared socket.
+if grep -q 'IPBOT_REPORT_VOLUME' "$$manifest"; then
+    export IPBOT_REPORT_VOLUME="$${IPBOT_REPORT_VOLUME:-ipbot-report-socket}"
+    docker volume create "$$IPBOT_REPORT_VOLUME" >/dev/null
+fi
 old_container=$$(compose ps -q ip)
 if [ -n "$$old_container" ]; then
     old_image=$$(docker inspect --format '{{.Image}}' "$$old_container")

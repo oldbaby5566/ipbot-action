@@ -1,6 +1,6 @@
 # IPBot Action
 
-公开仓库：`oldbaby5566/ipbot-action`。业务源码分别保存在 `ipbot-server` 和 `ipbot-web`。生产架构为 `ipbot.net` 的 Next.js standalone 容器直接请求 `api.ipbot.net` 的 Rust API 容器，两个组件分别发布。
+公开仓库：`oldbaby5566/ipbot-action`。业务源码分别保存在 `ipbot-server` 和 `ipbot-web`。生产环境在同一台源站运行 Next.js standalone 和 Rust 两个容器。浏览器通过 `api.ipbot.net` 访问公开 API，Next.js 通过共享 Unix 域套接字读取 IP 报告。两个组件分别发布。
 
 ## 生产环境 Secrets
 
@@ -49,6 +49,10 @@ Action 仓库必须干净，且 HEAD 等于已发布的 `origin/main`。本地�
 两个组件都使用 GitHub Environment `prod`。SSH 连接共用 `DEPLOY_HOST`、`DEPLOY_USER`、`DEPLOY_SSH_KEY` 与 `DEPLOY_KNOWN_HOSTS`，默认端口为 22。
 
 首次部署 Web 前，在源站创建可由部署用户写入的 `/opt/one-ip/web`，并安装覆盖 `ipbot.net` 和 `www.ipbot.net` 的源站证书，路径见 [Web Nginx 配置](../web/deploy/nginx.conf)。API 的 Nginx 配置提供 Cloudflare 来源校验和 API upstream。Web 容器健康后会安装主站配置并重载 Nginx。确认源站就绪后，将主域及 `www` 的 DNS 指向源站并保持 Cloudflare 代理。现有线上域名需要单独切换。
+
+Web 和 Server 的部署脚本在启动新版容器前会自动创建或复用外部卷 `ipbot-report-socket`。两份镜像都预置 `/run/ipbot` 目录，属主与组为 `10001:10001`，权限为 `0750`。仅 Rust 可写入该目录，Web 通过附加组访问 `report.sock`。同一台主机上运行多套环境时，在各环境的两个远端部署进程中使用同一个独立的 `IPBOT_REPORT_VOLUME` 值。
+
+首次切换需先更新 Action，再同时发布前后端。Web 切换前会用新版容器的运行身份连接套接字，最多等待 15 分钟，失败时保留旧 Web。若 Server 先上线，版本混用期间报告可能暂时不可用。两个任务完成后应单独确认报告首屏和刷新。
 
 默认 workflow 权限为 `contents: read`，仅 Server 的 Release job 使用 `contents: write`，通过 GitHub 自动提供的 `GITHUB_TOKEN` 向本 Action 仓库发布 Release。Web 经 SSH 上传校验过的镜像和配置。Web job 与 Server 部署 job 分别使用 job 级 concurrency group `one-ip-web-prod`、`one-ip-server-prod`：同一组件的发布串行，前后端之间（包括 `deploy-all` 内部）并发。
 

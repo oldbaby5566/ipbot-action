@@ -60,6 +60,33 @@ release=$(mktemp -d "$root/deployments/$version.XXXXXXXX")
 install -m 644 "$incoming/compose.yml" "$incoming/nginx.conf" "$release/"
 printf '%s\n' "$digest" > "$release/image"
 image="$digest"
+# Either half of a joint release can arrive first. The volume outlives both projects.
+if grep -q 'IPBOT_REPORT_VOLUME' "$release/compose.yml"; then
+    export IPBOT_REPORT_VOLUME="${IPBOT_REPORT_VOLUME:-ipbot-report-socket}"
+    docker volume create "$IPBOT_REPORT_VOLUME" >/dev/null
+    # On the first joint rollout, keep serving the old Web while Rust builds.
+    # Use the new Web service's actual user, groups and read-only volume.
+    echo "Waiting for the report socket before switching Web"
+    compose "$release" "$image" run --rm --no-deps -T web node -e '
+        const net = require("node:net");
+        const deadline = setTimeout(() => {
+            console.error("Report socket unavailable, keeping the previous Web");
+            process.exit(1);
+        }, 15 * 60_000);
+        function connect() {
+            const socket = net.connect(process.env.IPBOT_REPORT_SOCKET);
+            socket.once("connect", () => {
+                clearTimeout(deadline);
+                socket.destroy();
+            });
+            socket.once("error", (err) => {
+                if (!["ENOENT", "ECONNREFUSED"].includes(err.code)) throw err;
+                setTimeout(connect, 2000);
+            });
+        }
+        connect();
+    '
+fi
 started=1
 compose "$release" "$image" up -d --pull never web
 
